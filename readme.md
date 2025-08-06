@@ -1,5 +1,8 @@
 # 🚀 Codename: **Hapta**
 
+
+> Please note this version of hapta support ends August 8th 2027 - Hapta 2.0 will be launching in the next few months this will get regular updates up until the time we swap our main backend to a new modular approached codebase!
+
 **Hapta** is an advanced backend server layer for [PocketBase](https://pocketbase.io), purpose-built to handle scale, security, and performance—without compromising flexibility or developer control.
 
 > **Built for scale. Hardened for security. Designed for speed.**
