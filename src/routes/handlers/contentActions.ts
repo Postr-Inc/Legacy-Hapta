@@ -1,7 +1,16 @@
 import { Context } from "hono";
-import { broadcastAction, getInvalidatePaths, jsonResponse } from "../utils/helpers";
+import {
+  broadcastAction,
+  getInvalidatePaths,
+  jsonResponse,
+} from "../utils/helpers";
 import { HttpCodes } from "../../../Utils/Enums/HttpCodes";
 import { ErrorCodes } from "../../../Utils/Enums/Errors";
+import {
+  likePost,
+  unlikePost,
+  updatePostInteraction,
+} from "../../../Utils/Analytics";
 
 interface ContentActionParams {
   c: Context;
@@ -28,20 +37,28 @@ export async function handleContentAction({
   rqHandler,
   httpCodes,
   errorCodes,
-  decodeToken
+  decodeToken,
 }: ContentActionParams) {
   const collection = type;
-  const docRecord = await rqHandler.crudManager.get({
-    collection,
-    id: targetId,
-    expand: ["author"],
-    cacheKey: `${collection}_${targetId}`,
-  }, token);
+  const docRecord = await rqHandler.crudManager.get(
+    {
+      collection,
+      id: targetId,
+      expand: ["author"],
+      cacheKey: `${collection}_${targetId}`,
+    },
+    token,
+  );
 
   if (!docRecord?._payload) {
-    return jsonResponse(c, ErrorCodes.NOT_FOUND, `${collection.slice(0, -1)} not found.`, {
-      status: ErrorCodes.NOT_FOUND,
-    });
+    return jsonResponse(
+      c,
+      ErrorCodes.NOT_FOUND,
+      `${collection.slice(0, -1)} not found.`,
+      {
+        status: ErrorCodes.NOT_FOUND,
+      },
+    );
   }
 
   const doc = docRecord._payload;
@@ -61,75 +78,114 @@ export async function handleContentAction({
     case "like":
       if (!doc.likes.includes(currentUserId)) doc.likes.push(currentUserId);
       fieldsToUpdate.likes = doc.likes;
+      likePost(currentUserId, doc.id);
       break;
     case "unlike":
       doc.likes = doc.likes.filter((id: string) => id !== currentUserId);
       fieldsToUpdate.likes = doc.likes;
+      unlikePost(currentUserId, doc.id);
       break;
     case "bookmark":
       if (!doc.bookmarked.includes(currentUserId)) {
         doc.bookmarked.push(currentUserId);
       } else {
-        doc.bookmarked = doc.bookmarked.filter((id: string) => id !== currentUserId);
+        doc.bookmarked = doc.bookmarked.filter(
+          (id: string) => id !== currentUserId,
+        );
       }
       fieldsToUpdate.bookmarked = doc.bookmarked;
+      updatePostInteraction(doc.id, "bookmark");
       break;
     case "pin":
     case "unpin":
       if (doc.author !== decodeToken.payload?.id) {
-        return jsonResponse(c, ErrorCodes.UNAUTHORIZED_REQUEST, "You are unauthorized for this action", {
-          status: ErrorCodes.UNAUTHORIZED_REQUEST,
-        });
+        return jsonResponse(
+          c,
+          ErrorCodes.UNAUTHORIZED_REQUEST,
+          "You are unauthorized for this action",
+          {
+            status: ErrorCodes.UNAUTHORIZED_REQUEST,
+          },
+        );
       }
       doc.pinned = action_type === "pin";
       fieldsToUpdate.pinned = doc.pinned;
+      updatePostInteraction(doc.id, "pin");
       break;
     case "delete":
       if (doc.author !== decodeToken.payload?.id) {
-        return jsonResponse(c, ErrorCodes.UNAUTHORIZED_REQUEST, "You are unauthorized for this action", {
-          status: ErrorCodes.UNAUTHORIZED_REQUEST,
-        });
+        return jsonResponse(
+          c,
+          ErrorCodes.UNAUTHORIZED_REQUEST,
+          "You are unauthorized for this action",
+          {
+            status: ErrorCodes.UNAUTHORIZED_REQUEST,
+          },
+        );
       }
-      await rqHandler.crudManager.delete({
-        collection,
-        id: targetId,
-        invalidateCache: invalidateCachePaths,
-        cacheKey: ``,
-      }, token);
+      await rqHandler.crudManager.delete(
+        {
+          collection,
+          id: targetId,
+          invalidateCache: invalidateCachePaths,
+          cacheKey: ``,
+        },
+        token,
+      );
 
-      return jsonResponse(c, HttpCodes.OK, "Deleted successfully.", { success: true });
+      return jsonResponse(c, HttpCodes.OK, "Deleted successfully.", {
+        success: true,
+      });
 
     case "report":
       if (doc.author === decodeToken.payload?.id) {
-        return jsonResponse(c, errorCodes.UNAUTHORIZED_REQUEST, "You cannot report yourself.", {
-          status: errorCodes.UNAUTHORIZED_REQUEST,
-        });
+        return jsonResponse(
+          c,
+          errorCodes.UNAUTHORIZED_REQUEST,
+          "You cannot report yourself.",
+          {
+            status: errorCodes.UNAUTHORIZED_REQUEST,
+          },
+        );
       }
-      await rqHandler.crudManager.create({
-        collection: "reports",
-        data: {
-          reportedBy: currentUserId,
-          reason,
-          [collection.slice(0, -1)]: doc.id
+      await rqHandler.crudManager.create(
+        {
+          collection: "reports",
+          data: {
+            reportedBy: currentUserId,
+            reason,
+            [collection.slice(0, -1)]: doc.id,
+          },
+          cacheKey: `reports-${currentUserId}`,
         },
-        cacheKey: `reports-${currentUserId}`,
-      }, token);
+        token,
+      );
 
+      updatePostInteraction(doc.id, "repost");
       return jsonResponse(c, HttpCodes.OK, "Reported successfully.");
 
     default:
-      return jsonResponse(c, ErrorCodes.INVALID_REQUEST, `Invalid ${collection.slice(0, -1)} action type.`, {
-        status: ErrorCodes.INVALID_REQUEST,
-      });
+      return jsonResponse(
+        c,
+        ErrorCodes.INVALID_REQUEST,
+        `Invalid ${collection.slice(0, -1)} action type.`,
+        {
+          status: ErrorCodes.INVALID_REQUEST,
+        },
+      );
   }
 
-  const res = await rqHandler.crudManager.update({
-    collection,
-    id: targetId,
-    fields: fieldsToUpdate,
-    invalidateCache: invalidateCachePaths,
-    cacheKey: "",
-  }, token, true);
+  const res = await rqHandler.crudManager.update(
+    {
+      collection,
+      id: targetId,
+      fields: fieldsToUpdate,
+      invalidateCache: invalidateCachePaths,
+      cacheKey: "",
+    },
+    token,
+    true,
+  );
 
   if (!["pin", "unpin"].includes(action_type)) {
     broadcastAction({
@@ -141,7 +197,7 @@ export async function handleContentAction({
     });
   }
 
-  return jsonResponse(c,  HttpCodes.OK, "Action completed successfully.", {
+  return jsonResponse(c, HttpCodes.OK, "Action completed successfully.", {
     res: res?._payload,
   });
 }

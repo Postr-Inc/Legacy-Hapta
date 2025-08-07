@@ -3,7 +3,7 @@
 import { Hono } from "hono";
 import { createBunWebSocket } from "hono/bun";
 import Pocketbase from "pocketbase";
-import process from 'process';
+import process from "process";
 import { getCookie } from "hono/cookie";
 import { decode, sign, verify } from "hono/jwt";
 import { cors } from "hono/cors";
@@ -25,7 +25,7 @@ import {
   textToVector,
   vocabulary,
   neuralNetwork,
-} from "../Utils/Core/Ai"
+} from "../Utils/Core/Ai";
 // Import middleware
 import { applyGlobalMiddleware, isTokenValid } from "./middleware/index.ts";
 
@@ -36,17 +36,23 @@ import collectionRoutes from "./routes/collections.ts";
 import actionRoutes from "./routes/actions.ts";
 import utilityRoutes from "./routes/utility.ts";
 import subscriptionRoutes from "./routes/subscriptions.ts";
-import docRoutes from "./routes/docs.ts";   
+import docRoutes from "./routes/docs.ts";
 import metrics from "./routes/metrics.ts";
-import embededRoute from "./routes/embed.tsx"; 
+import embededRoute from "./routes/embed.tsx";
 import search from "./routes/search.ts";
+import analytics from "./routes/analytics.ts";
+import developer from "./routes/isDeveloper.ts";
+import {
+  logRequestMetrics,
+  logResourceMetrics,
+} from "../Utils/Analytics/index.ts";
 export {
   neuralNetwork,
   summaryToTarget,
   summaryVocabulary,
   textToVector,
   vocabulary,
-}
+};
 // --- Global Variables and Constants ---
 const { upgradeWebSocket, websocket } = createBunWebSocket();
 globalThis.version = "1.8.3";
@@ -82,7 +88,8 @@ function validateConfig() {
   }
   if (!config.Security || !config.Security.Secret) {
     console.error({
-      message: "Please set the Secret in your config file (config.Security.Secret)",
+      message:
+        "Please set the Secret in your config file (config.Security.Secret)",
       status: ErrorCodes.CONFIGURATION_ERROR,
     });
     process.exit(1);
@@ -103,7 +110,7 @@ async function authenticatePocketbaseAdmin() {
       Bun.env.AdminPassword,
       {
         autoRefreshThreshold: 1000,
-      }
+      },
     );
     console.log("Pocketbase admin authenticated successfully.");
   } catch (error) {
@@ -116,11 +123,10 @@ async function authenticatePocketbaseAdmin() {
   }
 }
 
-// Immediately authenticate on startup 
+// Immediately authenticate on startup
 
 // --- Hono Application Initialization ---
 const app = new Hono();
-
 
 // --- Concurrency and Cache Initialization. ---
 export const c = new Concurrency(); // Concurrency manager
@@ -128,7 +134,9 @@ export const cache = new CacheController(); // Cache manager
 globalThis.cache = cache; // Expose cache globally (useful for debugging/testing)
 function getBooleanArg(flag: string): boolean | null {
   // Find index of flag with or without =value
-  const index = process.argv.findIndex(arg => arg === `--${flag}` || arg.startsWith(`--${flag}=`));
+  const index = process.argv.findIndex(
+    (arg) => arg === `--${flag}` || arg.startsWith(`--${flag}=`),
+  );
   if (index === -1) return null;
 
   const arg = process.argv[index];
@@ -143,7 +151,9 @@ function getBooleanArg(flag: string): boolean | null {
   }
 }
 function getStringArg(flag: string): string | null {
-  const index = process.argv.findIndex(arg => arg === `--${flag}` || arg.startsWith(`--${flag}=`));
+  const index = process.argv.findIndex(
+    (arg) => arg === `--${flag}` || arg.startsWith(`--${flag}=`),
+  );
   if (index === -1) return null;
 
   const arg = process.argv[index];
@@ -157,57 +167,165 @@ function getStringArg(flag: string): string | null {
 }
 // Usage:
 const isMainNodeArg = getBooleanArg("mainNode");
-const nodeId = getStringArg("NodeId")
-globalThis.NodeId = nodeId
-config.Server.NodeId = nodeId
-const isMainNode = isMainNodeArg !== null ? isMainNodeArg : config.Server.isMainNode;
+const nodeId = getStringArg("NodeId");
+globalThis.NodeId = nodeId;
+config.Server.NodeId = nodeId;
+const isMainNode =
+  isMainNodeArg !== null ? isMainNodeArg : config.Server.isMainNode;
 // --- Request Handler Initialization. ---
 export const rqHandler = new RequestHandler();
-const cacheSyncServers = config.Server.Nodes
+const cacheSyncServers = config.Server.Nodes;
 let rrIndex = 0;
 function getNextCacheSyncUrl() {
   const url = `${cacheSyncServers[rrIndex]}`; // Make sure it’s `http://...`
   return url;
 }
-app.use(cors({
-  origin: "*", // or a specific domain like "https://postlyapp.com"
-  allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-  allowHeaders: ["Content-Type", "Authorization", "Server"],
-  exposeHeaders: ["Server", "Host"]
-}));
+app.use(
+  cors({
+    origin: "*", // or a specific domain like "https://postlyapp.com"
+    allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allowHeaders: ["Content-Type", "Authorization", "Server"],
+    exposeHeaders: ["Server", "Host"],
+  }),
+);
+app.use(async (ctx, next) => {
+  const start = performance.now();
+  await next();
+  const duration = performance.now() - start;
+  const path = ctx.req.url;
+  const method = ctx.req.method;
+  const status = ctx.res.status || 200;
+
+  logRequestMetrics(path, method, duration, status);
+});
+app.use(async (ctx, next) => {
+  try {
+    const start = performance.now();
+
+    // Snapshot memory and CPU before request
+    const memBefore = process.memoryUsage();
+    const cpuBefore = process.cpuUsage();
+
+    await next();
+
+    // Calculate duration in ms
+    const duration = performance.now() - start;
+
+    // Snapshot memory and CPU after request
+    const memAfter = process.memoryUsage();
+    const cpuAfter = process.cpuUsage(cpuBefore); // diff since cpuBefore
+
+    // Calculate CPU usage percentage roughly (user + system) microseconds to ms over duration
+    const cpuTimeMs = (cpuAfter.user + cpuAfter.system) / 1000;
+    const cpuPercent = (cpuTimeMs / duration) * 100;
+
+    // Memory used in MB (heapUsed)
+    const usedMB = memAfter.heapUsed / 1024 / 1024;
+
+    // Total system memory: Bun doesn’t expose this directly, so you may omit or hardcode if needed
+    const totalMB = 0;
+
+    console.log(
+      `Request ${ctx.req.method} ${ctx.req.url} took ${duration.toFixed(2)}ms`,
+    );
+    console.log(
+      `Memory usage change (heapUsed): ${((memAfter.heapUsed - memBefore.heapUsed) / 1024).toFixed(2)} KB`,
+    );
+    console.log(
+      `CPU usage: user ${cpuAfter.user} system ${cpuAfter.system} (≈ ${cpuPercent.toFixed(2)}%)`,
+    );
+
+    // Log metrics to database
+    logResourceMetrics(
+      cpuPercent,
+      usedMB,
+      totalMB,
+      "request",
+      `${ctx.req.method} ${ctx.req.url}`,
+    );
+  } catch (err) {
+    console.error("Unhandled error:", err);
+    return ctx.json({ error: "Internal Server Error" }, 500);
+  }
+});
 if (!isMainNode) {
   // Non-main node behavior (same as before)
   await authenticatePocketbaseAdmin();
   function getRandomPort(min = 3000, max = 4000) {
     return Math.floor(Math.random() * (max - min + 1)) + min;
-  } 
+  }
 
   applyGlobalMiddleware(app, config, _AuthHandler, isTokenValid, getCookie);
 
-  app.route("/subscriptions", subscriptionRoutes(_AuthHandler, MessageTypes, HttpCodes, ErrorCodes, ErrorMessages, decode, verify, getCookie));
-  app.route("/", docRoutes(config)); 
-  app.route("/", search()) 
-  app.route("/", utilityRoutes(cache, rqHandler, EmbedEngine, HttpCodes, ErrorCodes, ErrorMessages));
+  app.route(
+    "/subscriptions",
+    subscriptionRoutes(
+      _AuthHandler,
+      MessageTypes,
+      HttpCodes,
+      ErrorCodes,
+      ErrorMessages,
+      decode,
+      verify,
+      getCookie,
+    ),
+  );
+  app.route("/", docRoutes(config));
+  app.route("/", search());
+  app.route("/", analytics);
+  app.route("/", developer);
+  app.route(
+    "/",
+    utilityRoutes(
+      cache,
+      rqHandler,
+      EmbedEngine,
+      HttpCodes,
+      ErrorCodes,
+      ErrorMessages,
+    ),
+  );
   app.route("/auth", authRoutes(_AuthHandler, isTokenValid, rqHandler, config));
   app.route("/api/files", fileRoutes(pb, HttpCodes));
-  app.route("/collection", collectionRoutes(_AuthHandler, isTokenValid, rqHandler, HttpCodes, ErrorCodes, ErrorMessages));
-  app.route("/actions", actionRoutes(_AuthHandler, isTokenValid, rqHandler, HttpCodes, ErrorCodes, ErrorMessages, decode)); 
-  app.route("/metrics", metrics(rqHandler.crudManager));
-  app.route("/embed", embededRoute); 
+  app.route(
+    "/collection",
+    collectionRoutes(
+      _AuthHandler,
+      isTokenValid,
+      rqHandler,
+      HttpCodes,
+      ErrorCodes,
+      ErrorMessages,
+    ),
+  );
+  app.route(
+    "/actions",
+    actionRoutes(
+      _AuthHandler,
+      isTokenValid,
+      rqHandler,
+      HttpCodes,
+      ErrorCodes,
+      ErrorMessages,
+      decode,
+    ),
+  );
+  // Add this after app initialization (before routes)
 
+  app.route("/metrics", metrics(rqHandler.crudManager));
+  app.route("/embed", embededRoute);
   if (config.Server.nodeEnabled) {
     const wsUrl = config.Server.MainNode;
     const cacheSync = createCacheSyncClient(cache, wsUrl);
     cache.setBroadcastCallback((msg) => {
       if (cacheSync.getSocket()?.readyState === WebSocket.OPEN) {
-        cacheSync.getSocket()?.send(JSON.stringify(msg))
+        cacheSync.getSocket()?.send(JSON.stringify(msg));
       }
-    })
+    });
   }
 } else {
   // Main node behavior - proxy all requests to nodes
   app.route("/", docRoutes(config));
-
 
   app.use("*", async (ctx, next) => {
     // Skip WebSocket handling here since it's handled above
@@ -222,13 +340,15 @@ if (!isMainNode) {
 
     // Round-robin selection
     rrIndex = (rrIndex + 1) % cacheSyncServers.length;
-    const backendBaseUrl = token ? cacheSyncServers[parseInt(decoded?.payload?.nodeId || "1") - 1] : getNextCacheSyncUrl()
+    const backendBaseUrl = token
+      ? cacheSyncServers[parseInt(decoded?.payload?.nodeId || "1") - 1]
+      : getNextCacheSyncUrl();
     const backendUrl = `http://${backendBaseUrl}${incomingPath}`;
 
     // Clone headers
     const headers = new Headers(ctx.req.headers);
     headers.set("Host", new URL(backendUrl).host);
-    headers.set("Server", new URL(backendUrl).host)
+    headers.set("Server", new URL(backendUrl).host);
 
     let proxyBody: any = undefined;
     const method = ctx.req.method.toUpperCase();
@@ -244,12 +364,15 @@ if (!isMainNode) {
           const jsonBody = (ctx.req as any).parsedBody;
           proxyBody = JSON.stringify(jsonBody);
           headers.set("content-type", "application/json");
-          headers.set("content-length", Buffer.byteLength(proxyBody).toString());
-        } catch (e) {
-          return new Response(
-            JSON.stringify({ error: "Invalid JSON body" }),
-            { status: 400, headers: { "Content-Type": "application/json" } }
+          headers.set(
+            "content-length",
+            Buffer.byteLength(proxyBody).toString(),
           );
+        } catch (e) {
+          return new Response(JSON.stringify({ error: "Invalid JSON body" }), {
+            status: 400,
+            headers: { "Content-Type": "application/json" },
+          });
         }
       } else {
         const rawBody = await ctx.req.arrayBuffer();
@@ -272,8 +395,11 @@ if (!isMainNode) {
       });
     } catch (err) {
       return new Response(
-        JSON.stringify({ error: "Backend unavailable", details: err?.message || String(err) }),
-        { status: 502, headers: { "Content-Type": "application/json" } }
+        JSON.stringify({
+          error: "Backend unavailable",
+          details: err?.message || String(err),
+        }),
+        { status: 502, headers: { "Content-Type": "application/json" } },
       );
     }
 
@@ -319,7 +445,10 @@ Bun.serve({
  * @param {number} timeoutMs - Maximum time to wait in milliseconds.
  * @returns {Promise<void>} Resolves if server becomes ready, rejects on timeout.
  */
-async function waitForServerReady(url = `http://localhost:${config.Server.Port || 3000}/health`, timeoutMs = 5000) {
+async function waitForServerReady(
+  url = `http://localhost:${config.Server.Port || 3000}/health`,
+  timeoutMs = 5000,
+) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     try {
@@ -355,7 +484,9 @@ process.on("beforeExit", async () => {
   console.log("Server shutting down. Saving changes...");
   if (Bun.env.BLUENODE === "true") {
     // Logic for exporting cache data for BLUE/GREEN deployment
-    console.log("BlueNode detected: Implementing cache export logic here if needed.");
+    console.log(
+      "BlueNode detected: Implementing cache export logic here if needed.",
+    );
   }
   if (rqHandler?.crudManager) {
     await rqHandler.crudManager.saveChanges(); // Ensure pending changes are saved
